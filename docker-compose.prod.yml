@@ -1,0 +1,104 @@
+version: "3.9"
+
+# ── SecureWatch AI — Production Docker Compose ────────────────────────────────
+# Usage: docker compose -f docker-compose.prod.yml up -d
+# Requires: .env.prod file at project root
+
+services:
+
+  mongodb:
+    image: mongo:7.0
+    container_name: sw_mongodb_prod
+    restart: always
+    volumes:
+      - mongodb_data_prod:/data/db
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-securewatch}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MongoDB password required}
+      MONGO_INITDB_DATABASE: securewatch_ai
+    networks:
+      - sw_prod_network
+    # Not exposed externally in production
+    expose:
+      - "27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prod
+    container_name: sw_backend_prod
+    restart: always
+    expose:
+      - "8000"
+    volumes:
+      - backend_logs_prod:/app/logs
+      - backend_reports_prod:/app/reports
+      - ml_models_prod:/app/ml/models
+    environment:
+      - MONGODB_URL=mongodb://${MONGO_ROOT_USER:-securewatch}:${MONGO_ROOT_PASSWORD}@mongodb:27017/securewatch_ai?authSource=admin
+      - MONGODB_DB_NAME=securewatch_ai
+      - APP_ENV=production
+      - DEBUG=false
+      - SECRET_KEY=${SECRET_KEY:?Secret key required}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?Frontend URL required}
+      - LOG_LEVEL=WARNING
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@securewatch.ai}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Admin password required}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - sw_prod_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        - VITE_API_URL=${VITE_API_URL:-/api/v1}
+    container_name: sw_frontend_prod
+    restart: always
+    expose:
+      - "80"
+    depends_on:
+      - backend
+    networks:
+      - sw_prod_network
+
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: sw_nginx_prod
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - nginx_logs:/var/log/nginx
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - sw_prod_network
+
+volumes:
+  mongodb_data_prod:
+  backend_logs_prod:
+  backend_reports_prod:
+  ml_models_prod:
+  nginx_logs:
+
+networks:
+  sw_prod_network:
+    driver: bridge
